@@ -3,7 +3,7 @@ import cv2
 import torch
 import pytorch_lightning as pl
 from torchvision.utils import make_grid
-
+from torch.nn import functional as F
 from upsrt.model.model import UpSRT
 from dino.model.model import DINOv2KeyExtractor
 
@@ -18,6 +18,7 @@ from upsrt.renderer.cameras import create_cameras_with_identity_extrinsics, get_
 
 from einops import rearrange
 import wandb
+from pytorch_msssim import ssim, ms_ssim, SSIM, MS_SSIM
 
 class UpSRTTrainer(pl.LightningModule):
 	def __init__(self, cfg, models, optimizer=None, loss_fn=None, Scheduler=None):
@@ -42,9 +43,14 @@ class UpSRTTrainer(pl.LightningModule):
 			self.loss_fn = self.mixed_loss
 		elif self.cfg.upsrt.training.bce_loss:
 			self.loss_fn = torch.nn.BCELoss()
+		elif self.cfg.upsrt.training.gradient_loss:
+			self.loss_fn = self.gradient_loss
+		elif self.cfg.upsrt.training.ssim_loss:
+			self.loss_fn = self.ssim_loss
 		else:
 			self.loss_fn = torch.nn.MSELoss()
-		# self.loss_fn = torch.nn.L1Loss()
+			# self.loss_fn = torch.nn.L1Loss()
+			# self.loss_fn = torch.nn.SmoothL1Loss()
 		
 		self.save_hyperparameters()
 	
@@ -82,10 +88,9 @@ class UpSRTTrainer(pl.LightningModule):
 		return mse
 	
 	def perceptual_loss(self, pred, gt):
-		
 		with torch.no_grad():
-			gt_feats = self.perceptual_network(gt)[-1]
-		pred_feats = self.perceptual_network(pred)[-1]    
+			gt_feats = self.perceptual_network(gt)[-1] # perceptual network is encoder from pre-trained unet, returns a list of latents, we take the last one as bottleneck
+		pred_feats = self.perceptual_network(pred)[-1] # perceptual network is encoder from pre-trained unet, returns a list of latents, we take the last one as bottleneck
 		loss = torch.nn.functional.mse_loss(pred_feats, gt_feats)
 		return loss
 
@@ -95,14 +100,51 @@ class UpSRTTrainer(pl.LightningModule):
 			pred    :   torch.Tensor with shape [B, C, H, W] and values in the range [0, 1]
 			gt      :   torch.Tensor with shape [B, C, H, W] and values in the range [0, 1]
 		"""
-		mse_loss = self.modified_mse(pred, gt)
+		# mse_loss = self.modified_mse(pred, gt)
+		mse_loss = torch.nn.functional.mse_loss(pred, gt)
 		perceptual_loss = self.perceptual_loss(pred, gt)
 		loss = mse_loss + perceptual_loss
 		return loss
-
+	
+	def gradient(self, x):
+		"""
+		Args:
+			x   :   torch.Tensor with shape [B, C, H, W] and values in the range [0, 1]
+		"""
+		dx = x[:, :, :, 1:] - x[:, :, :, :-1] # (b, c, h, w-1)
+		dy = x[:, :, 1:, :] - x[:, :, :-1, :] # (b, c, h-1, w)
+		# pad dx and dy to the same shape as x
+		dx = F.pad(dx, (0, 1, 0, 0), "constant", 0) # (b, c, h, w)
+		dy = F.pad(dy, (0, 0, 0, 1), "constant", 0) # (b, c, h, w)
+		mag = torch.sqrt(dx**2 + dy**2 + 1e-10) # (b, c, h, w)
+		angle = torch.atan2(dy, dx+1e-10) # (b, c, h, w)
+		return mag, angle
+	
+	def gradient_loss(self, pred, gt):
+		"""
+		Args:
+			pred    :   torch.Tensor with shape [B, C, H, W] and values in the range [0, 1]
+			gt      :   torch.Tensor with shape [B, C, H, W] and values in the range [0, 1]
+		"""
+		mag_pred, angle_pred = self.gradient(pred)
+		mag_gt, angle_gt = self.gradient(gt)
+		mag_loss = torch.nn.functional.l1_loss(mag_pred, mag_gt)
+		# angle_loss = torch.nn.functional.l1_loss(angle_pred, angle_gt)
+		mse_loss = torch.nn.functional.mse_loss(pred, gt)
+		total_loss = mag_loss + mse_loss
+		return total_loss, mag_loss, mse_loss
+	
+	def ssim_loss(self, pred, gt):
+		ssim_loss = 1.0 - ssim(pred, gt, data_range=1.0, size_average=True, nonnegative_ssim=True)
+		return ssim_loss
+	
 	def forward(self, batch):
 		# prepare inputs
-		input_views, query_view, R, T = batch
+		if self.cfg.data.use_raw_depth:
+			input_views, query_view, R, T, global_min, global_max = batch
+		else:
+			input_views, query_view, R, T = batch
+
 		query_cameras = get_queryCameras( device=self.device, min_x=-1.1, max_x=1.1, min_y=-1.1, max_y=1.1, znear=-1.1, zfar=1.1, R=R, T=T, image_size=self.cfg.data.image_size)
 		input_cameras = create_cameras_with_identity_extrinsics(num_cameras=input_views.shape[1])
 		input_cameras = [input_cameras] * len(input_views)
@@ -120,12 +162,12 @@ class UpSRTTrainer(pl.LightningModule):
 				with torch.no_grad():
 					N = input_views.shape[1]
 					reshaped = rearrange(input_views, "b n c h w -> (b n) c h w")
-					image_features_ = self.feature_extractor(self.preprocess(reshaped))[-1]
+					image_features_ = self.feature_extractor(self.preprocess(reshaped))[-1] # encode from Unet returns a list of latents, we take the last one as bottleneck
 					image_features = rearrange(image_features_, "(b n) c h w -> b n (h w) c", n=N) # (b, n, 256, 768)
 			else:
 				N = input_views.shape[1]
 				reshaped = rearrange(input_views, "b n c h w -> (b n) c h w")
-				image_features_ = self.feature_extractor(self.preprocess(reshaped))[-1]
+				image_features_ = self.feature_extractor(self.preprocess(reshaped))[-1] # encode from Unet returns a list of latents, we take the last one as bottleneck
 				image_features = rearrange(image_features_, "(b n) c h w -> b n (h w) c", n=N) # (b, n, 256, 768)
 		else:
 			if self.cfg.data.use_depth:
@@ -155,9 +197,15 @@ class UpSRTTrainer(pl.LightningModule):
 		input_views, pred, gt = self.forward(batch)
 		if torch.isnan(pred).any():
 			print('Training step: Nan detected in pred')
-		loss = self.loss_fn(pred, gt)
-		self.log('train/loss', loss, prog_bar=True)
-
+		if self.cfg.upsrt.training.gradient_loss:
+			loss, mag_loss, mse_loss = self.loss_fn(pred, gt)
+			self.log('train/mag_loss', mag_loss, prog_bar=True)
+			self.log('train/mse_loss', mse_loss, prog_bar=True)
+			self.log('train/total_loss', loss, prog_bar=True)
+		else:
+			loss = self.loss_fn(pred, gt)
+			self.log('train/loss', loss, prog_bar=True)
+		
 		if batch_idx % 100 == 0:
 			num_imgs_to_show = 10
 			# input_views, query_view, K, R, T = batch
@@ -182,7 +230,15 @@ class UpSRTTrainer(pl.LightningModule):
 		input_views, pred, gt = self.forward(batch)
 		if torch.isnan(pred).any():
 			print('Validation step: Nan detected in pred')
-		loss = self.loss_fn(pred, gt)
+		if self.cfg.upsrt.training.gradient_loss:
+			loss, mag_loss, mse_loss = self.loss_fn(pred, gt)
+			self.log('val/mag_loss', mag_loss, prog_bar=True)
+			self.log('val/mse_loss', mse_loss, prog_bar=True)
+			self.log('val/total_loss', loss, prog_bar=True)
+		else:
+			loss = self.loss_fn(pred, gt)
+			self.log('val/loss', loss, prog_bar=True)
+		
 		if batch_idx % 100 == 0:
 			num_imgs_to_show = 10
 			# input_views, query_view, K, R, T = batch
@@ -214,7 +270,6 @@ class UpSRTTrainer(pl.LightningModule):
 
 	def test_step(self, batch, batch_idx):
 		input_views, pred, gt = self.forward(batch)
-		print('pred:', torch.min(pred), torch.max(pred), torch.unique(pred))    
 		if torch.isnan(pred).any():
 			print('Test step: Nan detected in pred')
 		
@@ -233,7 +288,10 @@ class UpSRTTrainer(pl.LightningModule):
 		lr = self.cfg.upsrt.training.lr
 		weight_decay = self.cfg.upsrt.training.weight_decay #self.cfg.TRAIN.L2_PENALTY
 		if self.cfg.upsrt.training.use_dino:
-			model_params = list(self.UpSRT.parameters())
+			if self.cfg.upsrt.training.freeze_feature_extractor:
+				model_params = list(self.UpSRT.parameters())
+			else:
+				model_params = list(self.feature_extractor.parameters()) + list(self.UpSRT.parameters())
 		else:
 			model_params = list(self.feature_extractor.parameters()) + list(self.UpSRT.parameters())
 

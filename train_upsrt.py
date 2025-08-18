@@ -7,7 +7,7 @@ import torch
 import pytorch_lightning as pl
 from pytorch_lightning.callbacks import ModelCheckpoint
 from pytorch_lightning.strategies import DDPStrategy
-from data.data import UpsrtDataset
+from data.data import UpsrtDataset, UpsrtDataset_Depth
 
 
 # from upsrt.model.model_afm import UpSRT
@@ -30,8 +30,15 @@ def train(args):
     print(OmegaConf.to_yaml(cfg))
     print('#'*30)
     # Load data
-    train_data = UpsrtDataset(cfg, data_path=cfg.data.path, n_views=cfg.data.n_views, split='train')  
-    val_data = UpsrtDataset(cfg, data_path=cfg.data.path, n_views=cfg.data.n_views, split='val') 
+    if cfg.data.use_raw_depth:
+        print('#'*25)
+        print('-'*10, 'Using raw depth', '-'*10)
+        print('#'*25)
+        train_data = UpsrtDataset_Depth(cfg, data_path=cfg.data.path, n_views=cfg.data.n_views, split='train')  
+        val_data = UpsrtDataset_Depth(cfg, data_path=cfg.data.path, n_views=cfg.data.n_views, split='val') 
+    else:
+        train_data = UpsrtDataset(cfg, data_path=cfg.data.path, n_views=cfg.data.n_views, split='train')  
+        val_data = UpsrtDataset(cfg, data_path=cfg.data.path, n_views=cfg.data.n_views, split='val') 
     # data loader
     train_loader = torch.utils.data.DataLoader(train_data, batch_size=cfg.upsrt.training.batch_size, shuffle=True, num_workers=cfg.upsrt.training.num_workers, drop_last=True)
     val_loader = torch.utils.data.DataLoader(val_data, batch_size=cfg.upsrt.training.batch_size, shuffle=False, num_workers=cfg.upsrt.training.num_workers, drop_last=True)
@@ -89,19 +96,21 @@ def train(args):
         feature_extractor = dino_model
     
     elif cfg.upsrt.training.pretrained_feature_extractor:
-        if cfg.data.grayscale:
-            unet = UNetTrainer.load_from_checkpoint(cfg.upsrt.training.fe_grayscale_weights_dir, cfg=cfg)
-        elif cfg.data.grayscale_3ch:
-            unet = UNetTrainer.load_from_checkpoint(cfg.upsrt.training.fe_grayscale_3ch_weights_dir, cfg=cfg)
-        else:
-            unet = UNetTrainer.load_from_checkpoint(cfg.upsrt.training.fe_weights_dir, cfg=cfg)
-
+        # if cfg.data.grayscale:
+        #     unet = UNetTrainer.load_from_checkpoint(cfg.upsrt.training.fe_grayscale_weights_dir, cfg=cfg)
+        # elif cfg.data.grayscale_3ch:
+        #     unet = UNetTrainer.load_from_checkpoint(cfg.upsrt.training.fe_grayscale_3ch_weights_dir, cfg=cfg)
+        # else:
+            # unet = UNetTrainer.load_from_checkpoint(cfg.upsrt.training.fe_weights_dir, cfg=cfg)
+        print(f'Loading pre-trained weights for feature extractor UNET model from {cfg.upsrt.training.fe_weights_dir}')
+        unet = UNetTrainer.load_from_checkpoint(cfg.upsrt.training.fe_weights_dir, cfg=cfg)
+        print('Loaded pre-trained weights for feature extractor UNET model')
+        
         if cfg.upsrt.training.freeze_feature_extractor:    
             # unet.eval()
             unet.freeze()
             print('Set UNET model as non-trainable')
         feature_extractor = unet.encoder    
-        print('Loaded pre-trained weights for feature extractor UNET model')
         
     else:
         if cfg.data.grayscale:
@@ -114,10 +123,11 @@ def train(args):
         print('Using SmallCNN model for feature extraction')
 
     if cfg.upsrt.training.perceptual_loss or cfg.upsrt.training.mixed_loss:
-        if cfg.data.grayscale:
-            unet = UNetTrainer.load_from_checkpoint(cfg.upsrt.training.fe_grayscale_weights_dir, cfg=cfg)
-        else:
-            unet = UNetTrainer.load_from_checkpoint(cfg.upsrt.training.fe_weights_dir, cfg=cfg)
+        # if cfg.data.grayscale:
+        #     unet = UNetTrainer.load_from_checkpoint(cfg.upsrt.training.fe_grayscale_weights_dir, cfg=cfg)
+        # else:
+        #     unet = UNetTrainer.load_from_checkpoint(cfg.upsrt.training.fe_weights_dir, cfg=cfg)
+        unet = UNetTrainer.load_from_checkpoint(cfg.upsrt.training.fe_weights_dir, cfg=cfg)
         unet.freeze()
         perceptual_network = unet.encoder
         perceptual_network.eval()
@@ -176,9 +186,14 @@ def train(args):
                         default_root_dir=cfg.upsrt.training.logging.save_dir+'/'+cfg.upsrt.training.logging.exp_name, 
                         fast_dev_run=False,
                         log_every_n_steps=50)
-
     if not args.test: 
-        trainer.fit(UpSRT_model, train_loader, val_loader, ckpt_path=None)
+        #trainer.fit(UpSRT_model, train_loader, val_loader, ckpt_path=None)
+        if args.resume_train:
+            print('######## Resume training from last checkpoint ########')
+            trainer.fit(UpSRT_model, train_loader, val_loader, ckpt_path=args.last_ckpt_path)
+        else:
+            trainer.fit(UpSRT_model, train_loader, val_loader, ckpt_path=None)
+        
     else:
         test_set = torch.utils.data.Subset(val_data, range(10))
         test_loader = torch.utils.data.DataLoader(test_set, batch_size=1, shuffle=False, num_workers=cfg.upsrt.training.num_workers)
@@ -213,6 +228,9 @@ def update_cfg(cfg, args):
         cfg.data.identity_K = True
     if args.use_depth:
         cfg.data.use_depth = True
+    if args.use_raw_depth:
+        cfg.data.use_raw_depth = True
+
     cfg.upsrt.model.ray.parameterize = args.ray_parameterize
 
     cfg.upsrt.training.use_dino = args.use_dino
@@ -238,6 +256,8 @@ def update_cfg(cfg, args):
     cfg.upsrt.training.perceptual_loss = args.perceptual_loss
     cfg.upsrt.training.mixed_loss = args.mixed_loss
     cfg.upsrt.training.bce_loss = args.bce_loss
+    cfg.upsrt.training.gradient_loss = args.gradient_loss
+    cfg.upsrt.training.ssim_loss = args.ssim_loss
     cfg.upsrt.training.use_mixed_precision = args.use_mixed_precision
     if cfg.data.grayscale:
         cfg.upsrt.model.ray_decoder.grayscale = args.grayscale
@@ -280,6 +300,8 @@ if __name__ == '__main__':
    args.add_argument('--perceptual_loss', action='store_true', help='Use perceptual_loss which computes loss on features extracted from intermediate layers of pre-trained encoder')
    args.add_argument('--mixed_loss', action='store_true', help='Use mixed loss which combines MSE and Perceptual loss')
    args.add_argument('--bce_loss', action='store_true', help='Use BCE loss')
+   args.add_argument('--gradient_loss', action='store_true', help='Use gradient loss')
+   args.add_argument('--ssim_loss', action='store_true', help='Use ssim loss')
    args.add_argument('--ray_parameterize', type=str, help='plucker/no_plucker', default='plucker')
    args.add_argument('--grayscale', action='store_true', help='use grayscale images')
    args.add_argument('--test', action='store_true', help='test the model')
@@ -292,7 +314,9 @@ if __name__ == '__main__':
    args.add_argument('--white_background', action='store_true', help='use white background')
    args.add_argument('--use_depth', action='store_true', help='use depth values in nm as extra input channel')
    args.add_argument('--use_mixed_precision', action='store_true', help='use mixed precision float 16 training')
-   
+   args.add_argument('--use_raw_depth', action='store_true', help='use raw depth values in nm as input and output')
+   args.add_argument('--resume_train', action='store_true', help='resume training from last checkpoint')
+   args.add_argument('--last_ckpt_path', type=str, help='path to the checkpoint to resume training')
    args = args.parse_args()
    
    train(args)

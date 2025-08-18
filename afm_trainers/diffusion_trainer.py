@@ -53,7 +53,10 @@ class DiffusionTrainer(pl.LightningModule):
 	
 	def forward(self, batch, batch_idx, test=None, predict=False):
 		# prepare inputs
-		input_views, query_view, R, T = batch
+		if self.cfg.data.use_raw_depth:
+			input_views, query_view, R, T, global_min, global_max = batch
+		else:
+			input_views, query_view, R, T = batch
 		query_view = query_view.squeeze(1)
 		query_cameras = get_queryCameras( device=self.device, min_x=-1.1, max_x=1.1, min_y=-1.1, max_y=1.1, znear=-1.1, zfar=1.1, R=R, T=T, image_size=self.cfg.data.image_size)
 		input_cameras = create_cameras_with_identity_extrinsics(num_cameras=input_views.shape[1])
@@ -114,8 +117,8 @@ class DiffusionTrainer(pl.LightningModule):
 			decoded = self.unnormalize(decoded).clip(0.0, 1.0)
 			return loss, decoded, query_view
 		elif predict:
-			# decoded, _ = self.diffusion_model.forward_multi_step_denoise(clean_data=self.normalize(query_view), srt_cond=srt_cond, batch_size=input_views.shape[0], unconditional_guidance_scale=self.cfg.diffusion.model.unconditional_guidance_scale, ddim_steps=30, t_start=1, t_end=29)
-			decoded = self.diffusion_model.infer(srt_cond=srt_cond, batch_size=input_views.shape[0], cfg_type='F1', unconditional_guidance_scale=self.cfg.diffusion.model.unconditional_guidance_scale)
+			decoded, _ = self.diffusion_model.forward_multi_step_denoise(clean_data=self.normalize(query_view), srt_cond=srt_cond, batch_size=input_views.shape[0], unconditional_guidance_scale=self.cfg.diffusion.model.unconditional_guidance_scale, ddim_steps=30, t_start=1, t_end=29)
+			# decoded = self.diffusion_model.infer(srt_cond=srt_cond, batch_size=input_views.shape[0], cfg_type='F1', unconditional_guidance_scale=self.cfg.diffusion.model.unconditional_guidance_scale)
 			decoded = self.unnormalize(decoded).clip(0.0, 1.0)
 			return loss, decoded, query_view
 		else:

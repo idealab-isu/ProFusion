@@ -12,7 +12,7 @@ from upsrt.utils.typing import is_scalar
 ############################# RAY BUNDLE UTILITIES #############################
 
 def get_grid_raybundle(cameras, image_size=(64, 64), max_depth=1.0,
-                       min_x=1, max_x=-1, min_y=1, max_y=-1):
+                       min_x=-1.1, max_x=1.1, min_y=-1.1, max_y=1.1):
     if isinstance(image_size, int):
         image_width = image_size
         image_height = image_size
@@ -70,11 +70,12 @@ def get_directional_raybundle(cameras, x_pos_ndc, y_pos_ndc, max_depth=1.0):
 
 
 def get_patch_raybundle(cameras, num_patches_x, num_patches_y, max_depth=1):
-    horizontal_patch_edges = torch.linspace(1, -1, num_patches_x+1)
+    # horizontal_patch_edges = torch.linspace(1, -1, num_patches_x+1)
+    horizontal_patch_edges = torch.linspace(-1.1, 1.1, num_patches_x+1)
     # horizontal_positions = (horizontal_patch_edges[:-1] + horizontal_patch_edges[1:]) / 2  # (num_patches_x, )  # Center of patch
     horizontal_positions = horizontal_patch_edges[:-1]  # (num_patches_x,): Top left corner of patch
 
-    vertical_patch_edges = torch.linspace(1, -1, num_patches_y+1)
+    vertical_patch_edges = torch.linspace(-1.1, 1.1, num_patches_y+1)
     # vertical_positions = (vertical_patch_edges[:-1] + vertical_patch_edges[1:]) / 2  # (num_patches_y, )  # Center of patch
     vertical_positions = vertical_patch_edges[:-1]  # (num_patches_y,): Top left corner of patch
 
@@ -87,7 +88,7 @@ def get_patch_raybundle(cameras, num_patches_x, num_patches_y, max_depth=1):
 
 
 def get_random_raybundle(cameras, num_rays, max_depth=1,
-                         min_x=1, max_x=-1, min_y=1, max_y=-1):
+                         min_x=-1.1, max_x=1.1, min_y=-1.1, max_y=1.1):
 
     x_ndc = np.random.uniform(min_x, max_x, num_rays).astype(np.float32)
     y_ndc = np.random.uniform(min_y, max_y, num_rays).astype(np.float32)
@@ -345,7 +346,7 @@ def get_grid_rays_gpu(cameras_list, image_size, min_x, min_y, max_x, max_y):
 
 def get_grid_raybundle_gpu(
         cameras, image_size=(64, 64), max_depth=1.0,
-        min_x=1, max_x=-1, min_y=1, max_y=-1
+        min_x=-1.1, max_x=1.1, min_y=-1.1, max_y=1.1
     ):
     if isinstance(image_size, int):
         image_width = image_size

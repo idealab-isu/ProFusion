@@ -47,7 +47,7 @@ def train(args):
                                 dirpath=cfg.unet.training.logging.save_dir+'/'+cfg.unet.training.logging.exp_name, 
                                 filename='{epoch}-{step}',
                                 mode='min', 
-                                save_top_k=1,
+                                save_top_k=5,
                                 save_last=True)
     plugins = [SLURMEnvironment(auto_requeue=False)]
     trainer = pl.Trainer(devices=cfg.unet.training.gpus, 

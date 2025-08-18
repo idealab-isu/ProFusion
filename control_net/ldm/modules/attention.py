@@ -393,9 +393,13 @@ class SLTQueryTransformer(nn.Module):
         b, _, h, w = x_shape
 
         if query_cameras[0] is not None:
+            # grid_rays, _ = get_grid_rays_gpu(
+            #     query_cameras, image_size=(h, w), min_x=1, max_x=-1,
+            #     min_y=1, max_y=-1
+            # ) # (B, H*W, 6)
             grid_rays, _ = get_grid_rays_gpu(
-                query_cameras, image_size=(h, w), min_x=1, max_x=-1,
-                min_y=1, max_y=-1
+                query_cameras, image_size=(h, w), min_x=-1.1, max_x=1.1,
+                min_y=-1.1, max_y=1.1
             ) # (B, H*W, 6)
 
             plucker_rays = get_plucker_parameterization(grid_rays) # (B, H*W, 6)

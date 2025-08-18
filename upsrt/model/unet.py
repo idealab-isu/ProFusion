@@ -7,15 +7,15 @@ class Conv2D_Down(torch.nn.Module):
 	def __init__(self, cfg, c_in, c_out, kernel_size, padding, stride):
 		super(Conv2D_Down, self).__init__()
 		if cfg.unet.training.use_norm:
-			self.norm_layer = torch.nn.GroupNorm(cfg.unet.model.group_norm, c_out)
-		
+			self.norm_layer1 = torch.nn.GroupNorm(cfg.unet.model.group_norm, c_out)
+			self.norm_layer2 = torch.nn.GroupNorm(cfg.unet.model.group_norm, c_out)
 		self.layers = torch.nn.Sequential(
 					  torch.nn.Conv2d(c_in, c_out, kernel_size=kernel_size, padding=padding, stride=stride),
 					  torch.nn.ReLU(),
-					  self.norm_layer,
+					  self.norm_layer1,
 					  torch.nn.Conv2d(c_out, c_out, kernel_size=kernel_size, padding=padding, stride=stride),
 					  torch.nn.ReLU(),
-					  self.norm_layer,
+					  self.norm_layer2,
 					  torch.nn.MaxPool2d(kernel_size=2)
 					  )
 
@@ -62,8 +62,8 @@ class Encoder(nn.Module):
 			x = layer(x)
 			emd_list.append(x)
 		x = self.encode_last_layer(x)
-		emd_list.append(x)
-		return emd_list
+		emd_list.append(x) # shape of embd_list: batch_size, 6, 768, 16, 16
+		return emd_list 
 
 class Conv2D_Up(torch.nn.Module):
 	def __init__(self, cfg, c_in, c_out, kernel_size=4, padding=1, stride=2):
@@ -102,6 +102,7 @@ class Decoder(nn.Module):
 
 	
 	def forward(self, embd_list):
+		# shape of embd_list: batch_size, 6, 768, 16, 16
 		x = self.conv1(embd_list[-1])
 		for i, layer in enumerate(self.decoder):
 			x = layer(x, embd_list[-(i+2)])

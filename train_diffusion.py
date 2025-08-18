@@ -7,7 +7,7 @@ import torch
 import pytorch_lightning as pl
 from pytorch_lightning.callbacks import ModelCheckpoint
 from pytorch_lightning.strategies import DDPStrategy
-from data.data import UpsrtDataset
+from data.data import UpsrtDataset, UpsrtDataset_Depth
 
 
 # from upsrt.model.model_afm import UpSRT
@@ -28,8 +28,15 @@ def train(args):
     print(OmegaConf.to_yaml(cfg))
     print('#'*30)
     # Load data
-    train_data = UpsrtDataset(cfg, data_path=cfg.data.path, n_views=cfg.data.n_views, split='train')  
-    val_data = UpsrtDataset(cfg, data_path=cfg.data.path, n_views=cfg.data.n_views, split='val') 
+    if cfg.data.use_raw_depth:
+        print('#'*25)
+        print('-'*10, 'Using raw depth', '-'*10)
+        print('#'*25)
+        train_data = UpsrtDataset_Depth(cfg, data_path=cfg.data.path, n_views=cfg.data.n_views, split='train')  
+        val_data = UpsrtDataset_Depth(cfg, data_path=cfg.data.path, n_views=cfg.data.n_views, split='val') 
+    else:
+        train_data = UpsrtDataset(cfg, data_path=cfg.data.path, n_views=cfg.data.n_views, split='train')  
+        val_data = UpsrtDataset(cfg, data_path=cfg.data.path, n_views=cfg.data.n_views, split='val') 
     # data loader
     train_loader = torch.utils.data.DataLoader(train_data, batch_size=cfg.diffusion.training.batch_size, shuffle=True, num_workers=cfg.diffusion.training.num_workers, drop_last=True)
     val_loader = torch.utils.data.DataLoader(val_data, batch_size=cfg.diffusion.training.batch_size, shuffle=False, num_workers=cfg.diffusion.training.num_workers, drop_last=True)
@@ -106,6 +113,10 @@ def train(args):
         dino_model=feature_extractor
     )
     print('Loaded Diffusion model')
+    if args.resume_train:
+        cfg.diffusion.training.pretrained_diffusion_ckpt_path = args.last_ckpt_path
+        print(f'######## Resume training from {args.last_ckpt_path} ########')
+
     if cfg.diffusion.training.use_pretrained_upfusion:
         diffusion_load_dict = torch.load(cfg.diffusion.training.pretrained_upfusion_ckpt_path, map_location="cpu")
         diffusion_pipeline.handle.load_state_dict(diffusion_load_dict['model_state_dict'])
@@ -113,8 +124,12 @@ def train(args):
     if cfg.diffusion.training.use_pretrained_diffusion:    
         if cfg.diffusion.training.use_sd15:
             sdv15_ini_weights = torch.load(cfg.diffusion.training.pretrained_diffusion_ckpt_path, map_location="cpu")
-            diffusion_pipeline.handle.load_state_dict(sdv15_ini_weights)
+            if args.resume_train:
+                diffusion_pipeline.handle.load_state_dict({k.replace('diffusion_model.handle.', ''): v for k, v in sdv15_ini_weights['state_dict'].items() if 'diffusion_model.handle' in k})
+            else:
+                diffusion_pipeline.handle.load_state_dict(sdv15_ini_weights)
             print('Loaded pretrained SDv1.5 weights for diffusion model')
+        
         if cfg.diffusion.training.use_sd21:
             sd21_ini_weights = torch.load(cfg.diffusion.training.pretrained_diffusion_ckpt_path, map_location="cpu")
             diffusion_pipeline.handle.load_state_dict(sd21_ini_weights)
@@ -135,7 +150,7 @@ def train(args):
        
     checkpoint = ModelCheckpoint(monitor=monitor_val,
                                 dirpath=cfg.diffusion.training.logging.save_dir+'/'+cfg.diffusion.training.logging.exp_name, 
-                                save_top_k=5,
+                                save_top_k=10,#5
                                 filename='{epoch}-{step}',
                                 mode='min', 
                                 save_last=True)
@@ -155,7 +170,10 @@ def train(args):
                         log_every_n_steps=50)
 
     if not args.test: 
-        print('#'*100, 'Training', '#'*100)
+        print('#'*100, 'Training', '#'*100) 
+        # if args.resume_train: wanted to resume training from last checkpoint with SD locked False, but number of parameters in optimizer is different
+        #     trainer.fit(Diffusion_model, train_loader, val_loader, ckpt_path=args.last_ckpt_path)
+        # else:
         trainer.fit(Diffusion_model, train_loader, val_loader, ckpt_path=None)
     else:
         test_set = torch.utils.data.Subset(val_data, range(10))
@@ -191,6 +209,8 @@ def update_cfg(cfg, args):
         cfg.data.identity_K = True
     if args.use_depth:
         cfg.data.use_depth = True
+    if args.use_raw_depth:
+        cfg.data.use_raw_depth = True
     # Unet related
     if args.pretrained_feature_extractor:
         if args.grayscale_3ch:
@@ -300,6 +320,10 @@ if __name__ == '__main__':
    args.add_argument('--pretrained_upsrt_ckpt_path', type=str, default=None, help='Path to pretrained upsrt ckpt')
    args.add_argument('--use_depth', action='store_true', help='use depth values in nm as extra input channel')
    args.add_argument('--use_mixed_precision', action='store_true', help='use mixed precision float 16 training')
+   args.add_argument('--use_raw_depth', action='store_true', help='use raw depth values in nm as input and output')
+   args.add_argument('--resume_train', action='store_true', help='resume training from last checkpoint')
+   args.add_argument('--last_ckpt_path', type=str, help='path to the checkpoint to resume training')
+   
    args = args.parse_args()
    
    train(args)

@@ -315,9 +315,14 @@ class UpSRT(nn.Module):
     ):
 
         device = dino_features.device
+        # grid_rays, _ = get_grid_rays_gpu(
+        #     query_cameras, image_size=image_size, min_x=1, max_x=-1,
+        #     min_y=1, max_y=-1
+        # ) # grid_rays: (n_query_cameras, H*W, 6), and, xys: (n_query_cameras, H*W, 2)
+
         grid_rays, _ = get_grid_rays_gpu(
-            query_cameras, image_size=image_size, min_x=1, max_x=-1,
-            min_y=1, max_y=-1
+            query_cameras, image_size=image_size, min_x=-1.1, max_x=1.1,
+            min_y=-1.1, max_y=1.1
         ) # grid_rays: (n_query_cameras, H*W, 6), and, xys: (n_query_cameras, H*W, 2)
 
         # Break the given number of query rays into reasonable batches (to avoid OOM)
